@@ -1,5 +1,5 @@
 import streamlit as st
-from .common import set_page_title, get_progress, progress_bar
+from app_pages.common import set_page_title, get_progress, progress_bar
 
 set_page_title("🌍 Hello Around the World!", "Explore cultures. Learn English. Make connections.")
 st.markdown("""

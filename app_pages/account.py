@@ -56,9 +56,3 @@ else:
             except Exception as exc:
                 st.error(f"인증에 실패했어요: {exc}")
 
-
-st.code(
-    'SUPABASE_URL = "https://ethviqrziwlaacrgqhef.supabase.co"\n'
-    'SUPABASE_KEY = "sb_publishable_rjst3F30zcOowJO2lgP4_w_FbkPPcxf"',
-    language="toml"
-)

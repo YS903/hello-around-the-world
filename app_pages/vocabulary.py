@@ -1,5 +1,5 @@
 import streamlit as st
-from .common import WORDS, set_page_title, audio, start_quiz, quiz_ui, quiz_results
+from app_pages.common import WORDS, set_page_title, audio, start_quiz, quiz_ui, quiz_results
 
 set_page_title("🗂️ Vocabulary", "Learn 14 key words and expressions!")
 

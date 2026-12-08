@@ -1,5 +1,5 @@
 import streamlit as st
-from .common import set_page_title, start_quiz, quiz_ui, quiz_results, audio
+from app_pages.common import set_page_title, start_quiz, quiz_ui, quiz_results, audio
 
 set_page_title("✏️ Grammar", "Discover grammar in the story!")
 

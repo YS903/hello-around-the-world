@@ -1,5 +1,5 @@
 import streamlit as st
-from .common import set_page_title
+from app_pages.common import set_page_title
 
 set_page_title("📖 How to Use This App")
 steps = [

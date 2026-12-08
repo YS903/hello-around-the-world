@@ -29,6 +29,10 @@ DEFAULT_PROGRESS = {
 }
 
 
+# --------------------------------
+# CSS 및 초기 설정
+# --------------------------------
+
 def inject_css():
     css = (ROOT / "styles" / "style.css").read_text(encoding="utf-8")
     st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
@@ -47,6 +51,10 @@ def init_state():
     if "speed" not in st.session_state:
         st.session_state.speed = 0.9
 
+
+# --------------------------------
+# 학습 진도
+# --------------------------------
 
 def progress_percent(value):
     return max(0, min(100, round(float(value or 0))))
@@ -110,7 +118,7 @@ def audio(text, label="🔊 듣기"):
 
 
 # --------------------------------
-# 학습 진도 저장
+# Supabase 진도 저장
 # --------------------------------
 
 def save_progress():
@@ -191,7 +199,7 @@ def quiz_questions(mode):
                 "audio": word["word"],
                 "options": options,
                 "answer": word["meaning"],
-                "hint": f'품사: {word["pos"]} / 예문: {word["example"]}',
+                "hint": "",
                 "explanation": (
                     f'{word["word"]}: {word["meaning"]} '
                     f'— {word["translation"]}'
@@ -264,7 +272,8 @@ def start_quiz(mode, questions=None, review=False):
         "answered": False,
         "review": review,
         "feedback": None,
-        "chosen": []
+        "chosen": [],
+        "selected_option": None
     }
 
 
@@ -276,6 +285,36 @@ def normalize(value):
         .replace("’", "'")
         .replace("‘", "'")
         .split()
+    )
+
+
+# --------------------------------
+# 선택형 버튼 색상
+# --------------------------------
+
+def style_answer_button(key, color):
+    st.markdown(
+        f"""
+        <style>
+        .st-key-{key} button {{
+            background-color: {color} !important;
+            color: white !important;
+            border: 1px solid {color} !important;
+        }}
+
+        .st-key-{key} button:hover {{
+            background-color: {color} !important;
+            color: white !important;
+            border: 1px solid {color} !important;
+        }}
+
+        .st-key-{key} button:disabled {{
+            opacity: 1 !important;
+            color: white !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True
     )
 
 
@@ -320,131 +359,179 @@ def quiz_ui():
     if q.get("audio"):
         audio(q["audio"], "🔊 발음 듣기")
 
-    if not qz["answered"]:
-        answer = None
+    answer = None
 
-        if q["type"] == "choice":
-            for i, option in enumerate(q["options"]):
-                if st.button(
-                    option,
-                    key=f'choice_{qz["index"]}_{i}',
-                    use_container_width=True
-                ):
-                    answer = option
-                    break
+    # 선택형 문제
+    if q["type"] == "choice":
 
-        elif q["type"] == "typing":
-            with st.form(f'answer_form_{qz["index"]}'):
-                typed = st.text_input(
-                    "정답 입력",
-                    key=f'typed_{qz["index"]}'
-                )
+        for i, option in enumerate(q["options"]):
+            button_key = f'choice_{qz["index"]}_{i}'
 
-                submitted = st.form_submit_button("정답 확인")
+            # 정답을 맞혔을 때 정답 버튼 초록색
+            if qz["answered"] and normalize(option) == normalize(q["answer"]):
+                button_color = "#198754"
 
-            if submitted:
-                answer = typed
-
-        elif q["type"] == "order":
-            st.caption("단어를 올바른 순서로 배열하세요.")
-
-            tokens = q["tokens"]
-
-            if (
-                "order_value" not in st.session_state
-                or st.session_state.get("order_q") != qz["index"]
+            # 두 번째 오답 이후 정답 버튼 초록색,
+            # 선택한 오답 버튼 빨간색
+            elif (
+                qz["answered"]
+                and qz.get("selected_option") is not None
+                and normalize(option) == normalize(qz["selected_option"])
             ):
-                st.session_state.order_value = []
-                st.session_state.order_q = qz["index"]
+                button_color = "#dc3545"
 
-            remaining = [
-                f"{i}: {t}"
-                for i, t in enumerate(tokens)
-                if i not in st.session_state.order_value
-            ]
+            # 첫 번째 오답을 선택한 버튼 빨간색
+            elif (
+                qz.get("selected_option") is not None
+                and qz["attempts"] == 1
+                and normalize(option) == normalize(qz["selected_option"])
+            ):
+                button_color = "#dc3545"
 
-            chosen = st.multiselect(
-                "단어 선택",
-                remaining,
-                key=f"order_select_{qz['index']}"
+            else:
+                button_color = "#3975dc"
+
+            style_answer_button(button_key, button_color)
+
+            if st.button(
+                option,
+                key=button_key,
+                use_container_width=True,
+                disabled=qz["answered"]
+            ):
+                answer = option
+
+    # 주관식 문제
+    elif not qz["answered"] and q["type"] == "typing":
+
+        with st.form(f'answer_form_{qz["index"]}'):
+            typed = st.text_input(
+                "정답 입력",
+                key=f'typed_{qz["index"]}'
             )
 
-            selected_indices = [
-                int(x.split(":", 1)[0])
-                for x in chosen
-            ]
+            submitted = st.form_submit_button("정답 확인")
 
-            if st.button(
-                "선택한 단어로 답안 만들기",
-                key=f"build_{qz['index']}"
-            ):
-                st.session_state.order_value = selected_indices
-                st.rerun()
+        if submitted:
+            answer = typed
 
-            if st.session_state.order_value:
-                st.write(
-                    " ".join(
-                        tokens[i]
-                        for i in st.session_state.order_value
-                    )
-                )
+    # 문장 배열 문제
+    elif not qz["answered"] and q["type"] == "order":
 
-            if st.button(
-                "배열한 문장 확인",
-                key=f"check_order_{qz['index']}"
-            ):
-                answer = " ".join(
+        st.caption("단어를 올바른 순서로 배열하세요.")
+
+        tokens = q["tokens"]
+
+        if (
+            "order_value" not in st.session_state
+            or st.session_state.get("order_q") != qz["index"]
+        ):
+            st.session_state.order_value = []
+            st.session_state.order_q = qz["index"]
+
+        remaining = [
+            f"{i}: {t}"
+            for i, t in enumerate(tokens)
+            if i not in st.session_state.order_value
+        ]
+
+        chosen = st.multiselect(
+            "단어 선택",
+            remaining,
+            key=f"order_select_{qz['index']}"
+        )
+
+        selected_indices = [
+            int(x.split(":", 1)[0])
+            for x in chosen
+        ]
+
+        if st.button(
+            "선택한 단어로 답안 만들기",
+            key=f"build_{qz['index']}"
+        ):
+            st.session_state.order_value = selected_indices
+            st.rerun()
+
+        if st.session_state.order_value:
+            st.write(
+                " ".join(
                     tokens[i]
                     for i in st.session_state.order_value
                 )
+            )
 
-        if answer is not None:
-            qz["attempts"] += 1
+        if st.button(
+            "배열한 문장 확인",
+            key=f"check_order_{qz['index']}"
+        ):
+            answer = " ".join(
+                tokens[i]
+                for i in st.session_state.order_value
+            )
 
-            if normalize(answer) == normalize(q["answer"]):
-                qz["score"] += 1
+    # --------------------------------
+    # 정답 확인 및 피드백 처리
+    # --------------------------------
 
-                if qz["attempts"] == 1:
-                    qz["first_correct"] += 1
+    if answer is not None:
+        qz["attempts"] += 1
+        qz["selected_option"] = answer
 
-                qz["feedback"] = (
-                    "good",
-                    q["explanation"]
-                )
+        if normalize(answer) == normalize(q["answer"]):
 
-                qz["answered"] = True
+            qz["score"] += 1
 
-            elif qz["attempts"] == 1:
-                if q not in qz["wrong"]:
-                    qz["wrong"].append(q)
+            if qz["attempts"] == 1:
+                qz["first_correct"] += 1
 
-                qz["feedback"] = (
-                    "hint",
-                    q["hint"]
-                )
+            qz["feedback"] = ("good", "Good job!")
+            qz["answered"] = True
 
-            else:
-                if q not in qz["wrong"]:
-                    qz["wrong"].append(q)
+        elif qz["attempts"] == 1:
 
-                qz["feedback"] = (
-                    "bad",
-                    f'정답: {q["answer"]}<br>{q["explanation"]}'
-                )
+            if q not in qz["wrong"]:
+                qz["wrong"].append(q)
 
-                qz["answered"] = True
+            qz["feedback"] = ("retry", "Try again!")
 
-            st.rerun()
+        else:
+
+            if q not in qz["wrong"]:
+                qz["wrong"].append(q)
+
+            qz["feedback"] = (
+                "bad",
+                f'정답: {q["answer"]}'
+            )
+
+            qz["answered"] = True
+
+        st.rerun()
+
+    # --------------------------------
+    # 피드백 표시
+    # --------------------------------
 
     if qz.get("feedback"):
         kind, message = qz["feedback"]
 
-        st.markdown(
-            f'<div class="feedback {kind}">{message}</div>',
-            unsafe_allow_html=True
-        )
+        if kind == "good":
+            st.success("Good job!")
+
+        elif kind == "retry":
+            st.warning("Try again!")
+
+        elif kind == "bad":
+            st.error(message)
+            st.write(q["explanation"])
+
+    # --------------------------------
+    # 다음 문제
+    # --------------------------------
 
     if qz["answered"]:
+
         if st.button(
             "다음 문제 →"
             if qz["index"] < len(qz["questions"]) - 1
@@ -455,6 +542,10 @@ def quiz_ui():
             qz["attempts"] = 0
             qz["answered"] = False
             qz["feedback"] = None
+            qz["selected_option"] = None
+
+            if "typed_" in st.session_state:
+                pass
 
             if qz["index"] >= len(qz["questions"]):
                 finish_quiz()
@@ -469,7 +560,7 @@ def quiz_ui():
 
 
 # --------------------------------
-# 퀴즈 결과
+# 퀴즈 종료
 # --------------------------------
 
 def finish_quiz():
@@ -494,6 +585,10 @@ def finish_quiz():
 
     qz["finished"] = True
 
+
+# --------------------------------
+# 퀴즈 결과
+# --------------------------------
 
 def quiz_results():
     qz = st.session_state.get("quiz")
@@ -526,6 +621,7 @@ def quiz_results():
 
     if qz["wrong"]:
         with st.expander("📝 My Review Notes", expanded=True):
+
             for i, item in enumerate(qz["wrong"], 1):
                 st.markdown(
                     f'**{i}. {item["question"]}**'
@@ -543,6 +639,7 @@ def quiz_results():
                 qz["wrong"],
                 review=True
             )
+
             st.rerun()
 
     if st.button("전체 다시 풀기"):

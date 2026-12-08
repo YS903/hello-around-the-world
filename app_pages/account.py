@@ -60,7 +60,7 @@ st.markdown("---")
 st.subheader("Supabase 연결 설정")
 st.write("프로젝트 루트의 `.streamlit/secrets.toml` 파일에 아래 항목을 입력하세요.")
 st.code(
-    'SUPABASE_URL = "https://YOUR_PROJECT.supabase.co"\n'
+    'SUPABASE_URL = "https://ethviqrziwlaacrgqhef.supabase.co"\n'
     'SUPABASE_KEY = "sb_publishable_rjst3F30zcOowJO2lgP4_w_FbkPPcxf"',
     language="toml"
 )

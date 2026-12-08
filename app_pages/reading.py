@@ -1,5 +1,5 @@
 import streamlit as st
-from .common import SCENES, READING_QUESTIONS, set_page_title, audio, start_quiz, quiz_ui, quiz_results, save_progress
+from app_pages.common import SCENES, READING_QUESTIONS, set_page_title, audio, start_quiz, quiz_ui, quiz_results, save_progress
 
 set_page_title("🌍 Reading", "Hello Around the World")
 

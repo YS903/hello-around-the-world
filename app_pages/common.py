@@ -1,269 +1,554 @@
+
 import json
+import hashlib
 from pathlib import Path
+
 import streamlit as st
 
+
 ROOT = Path(__file__).resolve().parents[1]
-DATA = json.loads((ROOT / "data" / "content.json").read_text(encoding="utf-8"))
+
+DATA = json.loads(
+    (ROOT / "data" / "content.json").read_text(encoding="utf-8")
+)
+
 WORDS = DATA["words"]
 SCENES = DATA["scenes"]
 READING_QUESTIONS = DATA["readingQuestions"]
 THIRD_QUESTIONS = DATA["thirdPersonQuestions"]
 IMPERATIVE_QUESTIONS = DATA["imperativeQuestions"]
 
+
 DEFAULT_PROGRESS = {
-    "meaning": 0, "spelling": 0, "reading": 0,
-    "third": 0, "imperative": 0, "scenes": []
+    "meaning": 0,
+    "spelling": 0,
+    "reading": 0,
+    "third": 0,
+    "imperative": 0,
+    "scenes": []
 }
+
 
 def inject_css():
     css = (ROOT / "styles" / "style.css").read_text(encoding="utf-8")
     st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
 
+
 def init_state():
     if "progress" not in st.session_state:
         st.session_state.progress = DEFAULT_PROGRESS.copy()
+
     if "guests" not in st.session_state:
         st.session_state.guests = []
+
     if "accent" not in st.session_state:
         st.session_state.accent = "en-US"
+
     if "speed" not in st.session_state:
         st.session_state.speed = 0.9
+
 
 def progress_percent(value):
     return max(0, min(100, round(float(value or 0))))
 
+
 def get_progress():
     p = st.session_state.progress
-    vocabulary = progress_percent((p["meaning"] + p["spelling"]) / 2)
-    reading = progress_percent((len(p["scenes"]) / 6 * 100 + p["reading"]) / 2)
-    grammar = progress_percent((p["third"] + p["imperative"]) / 2)
-    total = progress_percent((vocabulary + reading + grammar) / 3)
-    return {"vocabulary": vocabulary, "reading": reading, "grammar": grammar, "total": total}
+
+    vocabulary = progress_percent(
+        (p["meaning"] + p["spelling"]) / 2
+    )
+
+    reading = progress_percent(
+        (len(p["scenes"]) / 6 * 100 + p["reading"]) / 2
+    )
+
+    grammar = progress_percent(
+        (p["third"] + p["imperative"]) / 2
+    )
+
+    total = progress_percent(
+        (vocabulary + reading + grammar) / 3
+    )
+
+    return {
+        "vocabulary": vocabulary,
+        "reading": reading,
+        "grammar": grammar,
+        "total": total
+    }
+
 
 def progress_bar(value):
     st.progress(progress_percent(value) / 100)
 
+
+# --------------------------------
+# MP3 음성 재생
+# --------------------------------
+
 def audio(text, label="🔊 듣기"):
-    # Streamlit's HTML audio playback is browser-based. This button uses
-    # the browser's built-in speech synthesis through a small HTML component.
-    import streamlit.components.v1 as components
-    safe = json.dumps(str(text), ensure_ascii=False)
-    lang = st.session_state.get("accent", "en-US")
-    rate = st.session_state.get("speed", 0.9)
-    components.html(f"""
-    <button id="speak" style="border:0;border-radius:10px;padding:8px 13px;
-      background:#edf4ff;color:#3975dc;font-weight:700;cursor:pointer">{label}</button>
-    <script>
-      const text = {safe};
-      document.getElementById('speak').onclick = () => {{
-        if (!window.speechSynthesis) return;
-        window.speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = {json.dumps(lang)};
-        u.rate = {rate};
-        window.speechSynthesis.speak(u);
-      }};
-    </script>
-    """, height=45)
+    text = str(text)
+
+    file_hash = hashlib.sha256(
+        text.encode("utf-8")
+    ).hexdigest()
+
+    audio_path = ROOT / "audio" / f"{file_hash}.mp3"
+
+    if audio_path.exists():
+        st.caption(label)
+
+        st.audio(
+            audio_path.read_bytes(),
+            format="audio/mp3"
+        )
+    else:
+        st.warning(
+            f"음성 파일을 찾을 수 없어요: {text}"
+        )
+
+
+# --------------------------------
+# 학습 진도 저장
+# --------------------------------
 
 def save_progress():
-    # Local Streamlit session is the default. If a signed-in Supabase account
-    # is configured, persist progress there too.
     client = st.session_state.get("supabase")
     user = st.session_state.get("user")
+
     if client and user:
         try:
             client.table("user_progress").upsert({
                 "user_id": user.id,
                 "progress": st.session_state.progress
             }).execute()
+
         except Exception as exc:
             st.warning(f"진도 저장에 실패했어요: {exc}")
+
 
 def load_cloud_data():
     client = st.session_state.get("supabase")
     user = st.session_state.get("user")
+
     if not (client and user):
         return
+
     try:
-        result = client.table("user_progress").select("progress").eq("user_id", user.id).maybe_single().execute()
+        result = (
+            client.table("user_progress")
+            .select("progress")
+            .eq("user_id", user.id)
+            .maybe_single()
+            .execute()
+        )
+
         if result.data and result.data.get("progress"):
             st.session_state.progress = result.data["progress"]
+
     except Exception:
         pass
 
+
+# --------------------------------
+# 페이지 제목
+# --------------------------------
+
 def set_page_title(title, subtitle=None):
     st.title(title)
+
     if subtitle:
         st.caption(subtitle)
+
+
+# --------------------------------
+# 퀴즈 문제 생성
+# --------------------------------
 
 def quiz_questions(mode):
     if mode == "meaning":
         import random
+
         result = []
+
         for word in WORDS:
-            distractors = [x["meaning"] for x in WORDS if x["word"] != word["word"]]
-            options = random.sample(distractors, 3) + [word["meaning"]]
+            distractors = [
+                x["meaning"]
+                for x in WORDS
+                if x["word"] != word["word"]
+            ]
+
+            options = random.sample(distractors, 3) + [
+                word["meaning"]
+            ]
+
             random.shuffle(options)
+
             result.append({
-                "type": "choice", "question": word["word"],
-                "audio": word["word"], "options": options,
+                "type": "choice",
+                "question": word["word"],
+                "audio": word["word"],
+                "options": options,
                 "answer": word["meaning"],
                 "hint": f'품사: {word["pos"]} / 예문: {word["example"]}',
-                "explanation": f'{word["word"]}: {word["meaning"]} — {word["translation"]}'
+                "explanation": (
+                    f'{word["word"]}: {word["meaning"]} '
+                    f'— {word["translation"]}'
+                )
             })
+
         random.shuffle(result)
         return result
+
     if mode == "spelling":
         import random
+
         result = [{
-            "type": "typing", "question": "발음을 듣고 영어 단어를 입력하세요.",
-            "audio": w["word"], "answer": w["word"],
+            "type": "typing",
+            "question": "발음을 듣고 영어 단어를 입력하세요.",
+            "audio": w["word"],
+            "answer": w["word"],
             "hint": f'뜻: {w["meaning"]} / 첫 글자: {w["word"][0]}',
             "explanation": f'{w["word"]}: {w["meaning"]}'
         } for w in WORDS]
+
         random.shuffle(result)
         return result
+
     if mode == "reading":
         return READING_QUESTIONS.copy()
+
     if mode == "third":
         return THIRD_QUESTIONS.copy()
+
     if mode == "imperative":
         return IMPERATIVE_QUESTIONS.copy()
+
     return []
+
+
+# --------------------------------
+# 퀴즈 시작
+# --------------------------------
 
 def start_quiz(mode, questions=None, review=False):
     import random
-    qs = [dict(q) for q in (questions if questions is not None else quiz_questions(mode))]
+
+    qs = [
+        dict(q)
+        for q in (
+            questions
+            if questions is not None
+            else quiz_questions(mode)
+        )
+    ]
+
     random.shuffle(qs)
+
     for q in qs:
         if q.get("options"):
             random.shuffle(q["options"])
+
         if q.get("tokens"):
             random.shuffle(q["tokens"])
+
     st.session_state.quiz = {
-        "mode": mode, "questions": qs, "index": 0, "attempts": 0,
-        "score": 0, "first_correct": 0, "wrong": [], "answered": False,
-        "review": review, "feedback": None, "chosen": []
+        "mode": mode,
+        "questions": qs,
+        "index": 0,
+        "attempts": 0,
+        "score": 0,
+        "first_correct": 0,
+        "wrong": [],
+        "answered": False,
+        "review": review,
+        "feedback": None,
+        "chosen": []
     }
 
+
 def normalize(value):
-    return " ".join(str(value).strip().lower().replace("’", "'").replace("‘", "'").split())
+    return " ".join(
+        str(value)
+        .strip()
+        .lower()
+        .replace("’", "'")
+        .replace("‘", "'")
+        .split()
+    )
+
+
+# --------------------------------
+# 퀴즈 화면
+# --------------------------------
 
 def quiz_ui():
     qz = st.session_state.get("quiz")
+
     if not qz or qz.get("finished"):
         return False
+
     q = qz["questions"][qz["index"]]
+
     names = {
-        "meaning": "Meaning Test", "spelling": "Spelling Test",
-        "reading": "Reading Quiz", "third": "Third-Person Singular Quiz",
+        "meaning": "Meaning Test",
+        "spelling": "Spelling Test",
+        "reading": "Reading Quiz",
+        "third": "Third-Person Singular Quiz",
         "imperative": "Imperatives & Let’s Quiz"
     }
-    st.markdown(f"### {names[qz['mode']]} {'· Review' if qz['review'] else ''}")
-    st.caption(f'{qz["index"] + 1} / {len(qz["questions"])}')
-    st.progress(qz["index"] / max(1, len(qz["questions"])))
-    st.markdown(f'<div class="question">{q["question"]}</div>', unsafe_allow_html=True)
+
+    st.markdown(
+        f'### {names[qz["mode"]]} '
+        f'{"· Review" if qz["review"] else ""}'
+    )
+
+    st.caption(
+        f'{qz["index"] + 1} / {len(qz["questions"])}'
+    )
+
+    st.progress(
+        qz["index"] / max(1, len(qz["questions"]))
+    )
+
+    st.markdown(
+        f'<div class="question">{q["question"]}</div>',
+        unsafe_allow_html=True
+    )
+
     if q.get("audio"):
         audio(q["audio"], "🔊 발음 듣기")
 
     if not qz["answered"]:
         answer = None
+
         if q["type"] == "choice":
             for i, option in enumerate(q["options"]):
-                if st.button(option, key=f'choice_{qz["index"]}_{i}', use_container_width=True):
+                if st.button(
+                    option,
+                    key=f'choice_{qz["index"]}_{i}',
+                    use_container_width=True
+                ):
                     answer = option
                     break
+
         elif q["type"] == "typing":
             with st.form(f'answer_form_{qz["index"]}'):
-                typed = st.text_input("정답 입력", key=f'typed_{qz["index"]}')
+                typed = st.text_input(
+                    "정답 입력",
+                    key=f'typed_{qz["index"]}'
+                )
+
                 submitted = st.form_submit_button("정답 확인")
+
             if submitted:
                 answer = typed
+
         elif q["type"] == "order":
             st.caption("단어를 올바른 순서로 배열하세요.")
+
             tokens = q["tokens"]
-            if "order_value" not in st.session_state or st.session_state.get("order_q") != qz["index"]:
+
+            if (
+                "order_value" not in st.session_state
+                or st.session_state.get("order_q") != qz["index"]
+            ):
                 st.session_state.order_value = []
                 st.session_state.order_q = qz["index"]
-            remaining = [f"{i}: {t}" for i, t in enumerate(tokens) if i not in st.session_state.order_value]
-            chosen = st.multiselect("단어 선택", remaining, key=f"order_select_{qz['index']}")
-            selected_indices = [int(x.split(":", 1)[0]) for x in chosen]
-            if st.button("선택한 단어로 답안 만들기", key=f"build_{qz['index']}"):
+
+            remaining = [
+                f"{i}: {t}"
+                for i, t in enumerate(tokens)
+                if i not in st.session_state.order_value
+            ]
+
+            chosen = st.multiselect(
+                "단어 선택",
+                remaining,
+                key=f"order_select_{qz['index']}"
+            )
+
+            selected_indices = [
+                int(x.split(":", 1)[0])
+                for x in chosen
+            ]
+
+            if st.button(
+                "선택한 단어로 답안 만들기",
+                key=f"build_{qz['index']}"
+            ):
                 st.session_state.order_value = selected_indices
                 st.rerun()
+
             if st.session_state.order_value:
-                st.write(" ".join(tokens[i] for i in st.session_state.order_value))
-            if st.button("배열한 문장 확인", key=f"check_order_{qz['index']}"):
-                answer = " ".join(tokens[i] for i in st.session_state.order_value)
+                st.write(
+                    " ".join(
+                        tokens[i]
+                        for i in st.session_state.order_value
+                    )
+                )
+
+            if st.button(
+                "배열한 문장 확인",
+                key=f"check_order_{qz['index']}"
+            ):
+                answer = " ".join(
+                    tokens[i]
+                    for i in st.session_state.order_value
+                )
 
         if answer is not None:
             qz["attempts"] += 1
+
             if normalize(answer) == normalize(q["answer"]):
                 qz["score"] += 1
+
                 if qz["attempts"] == 1:
                     qz["first_correct"] += 1
-                qz["feedback"] = ("good", q["explanation"])
+
+                qz["feedback"] = (
+                    "good",
+                    q["explanation"]
+                )
+
                 qz["answered"] = True
+
             elif qz["attempts"] == 1:
                 if q not in qz["wrong"]:
                     qz["wrong"].append(q)
-                qz["feedback"] = ("hint", q["hint"])
+
+                qz["feedback"] = (
+                    "hint",
+                    q["hint"]
+                )
+
             else:
                 if q not in qz["wrong"]:
                     qz["wrong"].append(q)
-                qz["feedback"] = ("bad", f'정답: {q["answer"]}<br>{q["explanation"]}')
+
+                qz["feedback"] = (
+                    "bad",
+                    f'정답: {q["answer"]}<br>{q["explanation"]}'
+                )
+
                 qz["answered"] = True
+
             st.rerun()
 
     if qz.get("feedback"):
         kind, message = qz["feedback"]
-        st.markdown(f'<div class="feedback {kind}">{message}</div>', unsafe_allow_html=True)
+
+        st.markdown(
+            f'<div class="feedback {kind}">{message}</div>',
+            unsafe_allow_html=True
+        )
 
     if qz["answered"]:
-        if st.button("다음 문제 →" if qz["index"] < len(qz["questions"]) - 1 else "결과 보기", type="primary"):
+        if st.button(
+            "다음 문제 →"
+            if qz["index"] < len(qz["questions"]) - 1
+            else "결과 보기",
+            type="primary"
+        ):
             qz["index"] += 1
             qz["attempts"] = 0
             qz["answered"] = False
             qz["feedback"] = None
+
             if qz["index"] >= len(qz["questions"]):
                 finish_quiz()
+
             st.rerun()
+
     if st.button("퀴즈 나가기"):
         st.session_state.quiz = None
         st.rerun()
+
     return True
+
+
+# --------------------------------
+# 퀴즈 결과
+# --------------------------------
 
 def finish_quiz():
     qz = st.session_state.quiz
+
     total = len(qz["questions"])
-    accuracy = round(qz["score"] / total * 100) if total else 0
+
+    accuracy = (
+        round(qz["score"] / total * 100)
+        if total else 0
+    )
+
     if not qz["review"]:
         key = qz["mode"]
-        st.session_state.progress[key] = max(st.session_state.progress.get(key, 0), accuracy)
+
+        st.session_state.progress[key] = max(
+            st.session_state.progress.get(key, 0),
+            accuracy
+        )
+
         save_progress()
+
     qz["finished"] = True
+
 
 def quiz_results():
     qz = st.session_state.get("quiz")
+
     if not qz or not qz.get("finished"):
         return
+
     total = len(qz["questions"])
-    accuracy = round(qz["score"] / total * 100) if total else 0
+
+    accuracy = (
+        round(qz["score"] / total * 100)
+        if total else 0
+    )
+
     st.markdown("---")
-    st.markdown(f'<div class="card center"><div class="big-icon">{"🏆" if accuracy == 100 else "🌟"}</div><h2>Quiz Complete!</h2><div class="score">{accuracy}%</div><p>최종 정답: {qz["score"]} / {total}</p><p>첫 시도 정답: {qz["first_correct"]} / {total}</p><p>복습할 문제: {len(qz["wrong"])}개</p></div>', unsafe_allow_html=True)
+
+    st.markdown(
+        f'<div class="card center">'
+        f'<div class="big-icon">'
+        f'{"🏆" if accuracy == 100 else "🌟"}'
+        f'</div>'
+        f'<h2>Quiz Complete!</h2>'
+        f'<div class="score">{accuracy}%</div>'
+        f'<p>최종 정답: {qz["score"]} / {total}</p>'
+        f'<p>첫 시도 정답: {qz["first_correct"]} / {total}</p>'
+        f'<p>복습할 문제: {len(qz["wrong"])}개</p>'
+        f'</div>',
+        unsafe_allow_html=True
+    )
+
     if qz["wrong"]:
         with st.expander("📝 My Review Notes", expanded=True):
             for i, item in enumerate(qz["wrong"], 1):
-                st.markdown(f'**{i}. {item["question"]}**')
-                st.write(f'정답: {item["answer"]}')
+                st.markdown(
+                    f'**{i}. {item["question"]}**'
+                )
+
+                st.write(
+                    f'정답: {item["answer"]}'
+                )
+
                 st.caption(item["explanation"])
+
         if st.button("🔁 오답 다시 풀기", type="primary"):
-            start_quiz(qz["mode"], qz["wrong"], review=True)
+            start_quiz(
+                qz["mode"],
+                qz["wrong"],
+                review=True
+            )
             st.rerun()
+
     if st.button("전체 다시 풀기"):
         start_quiz(qz["mode"])
         st.rerun()
+
     if st.button("결과 닫기"):
         st.session_state.quiz = None
         st.rerun()

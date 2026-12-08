@@ -56,12 +56,9 @@ else:
             except Exception as exc:
                 st.error(f"인증에 실패했어요: {exc}")
 
-st.markdown("---")
-st.subheader("Supabase 연결 설정")
-st.write("프로젝트 루트의 `.streamlit/secrets.toml` 파일에 아래 항목을 입력하세요.")
+
 st.code(
     'SUPABASE_URL = "https://ethviqrziwlaacrgqhef.supabase.co"\n'
     'SUPABASE_KEY = "sb_publishable_rjst3F30zcOowJO2lgP4_w_FbkPPcxf"',
     language="toml"
 )
-st.caption("service_role 또는 secret key는 브라우저에 노출하거나 공유하면 안 됩니다.")

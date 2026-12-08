@@ -1,5 +1,5 @@
 import streamlit as st
-from app_pages.common import set_page_title, get_progress, progress_bar
+from app_pages.common import set_page_title, load_cloud_data
 
 set_page_title("👤 Account", "Supabase 계정으로 로그인하면 학습 진도를 저장할 수 있어요.")
 

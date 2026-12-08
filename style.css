@@ -1,0 +1,25 @@
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&family=Noto+Sans+KR:wght@400;500;600;700&display=swap');
+:root { --primary:#3975dc; --light:#edf4ff; --green:#16865c; --red:#dc5260; --ink:#24354b; --muted:#718096; --border:#dce5f0; }
+html, body, [class*="css"] { font-family:'Nunito','Noto Sans KR',sans-serif; color:var(--ink); }
+.stApp { background:#f3f7fc; }
+.block-container { max-width:1050px; padding-top:2rem; padding-bottom:4rem; }
+h1,h2,h3 { color:var(--ink); line-height:1.4; }
+div[data-testid="stVerticalBlockBorderWrapper"] { background:white; border:1px solid var(--border); border-radius:18px; padding:14px; box-shadow:0 5px 18px #294b7510; }
+.hero { background:linear-gradient(125deg,#285dc2,#55a8e8); color:white; border-radius:24px; padding:30px; margin-bottom:22px; }
+.hero h1,.hero h2,.hero p { color:white; }
+.hero-icon,.big-icon { font-size:38px; }
+.card { background:white; border:1px solid var(--border); border-radius:20px; padding:20px; margin-bottom:16px; box-shadow:0 5px 18px #294b7510; }
+.rule { padding:15px; background:var(--light); border-left:4px solid var(--primary); border-radius:8px; margin:12px 0; }
+.example { background:#f5f8fd; border-radius:10px; padding:12px; margin:10px 0; }
+.word { font-size:25px; font-weight:900; color:var(--primary); }
+.question { font-size:24px; font-weight:800; margin:20px 0; }
+.feedback { border-radius:12px; padding:15px; margin:15px 0; }
+.feedback.good { background:#e5f7ec; color:#11653f; }
+.feedback.bad { background:#fff0f1; color:#a33240; }
+.feedback.hint { background:#fff6dc; color:#88641b; }
+.reading-text { font-size:18px; line-height:1.9; background:white; padding:15px; border-radius:12px; }
+.score { font-size:48px; font-weight:900; color:var(--primary); }
+.center { text-align:center; }
+.stButton>button[kind="primary"] { background:var(--primary); color:white; border-radius:12px; font-weight:700; }
+.stButton>button { border-radius:11px; }
+[data-testid="stProgressBar"] > div > div { background:linear-gradient(90deg,#3975dc,#5fbadf); }

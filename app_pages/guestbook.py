@@ -1,6 +1,6 @@
 import streamlit as st
 from datetime import datetime
-from .common import set_page_title
+from app_pages.common import set_page_title
 
 set_page_title("💌 Guestbook", "오늘 배운 인사 문화와 영어 표현을 기록해 보세요!")
 

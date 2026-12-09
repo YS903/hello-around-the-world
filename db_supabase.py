@@ -1,3 +1,4 @@
+
 import streamlit as st
 from supabase import create_client
 
@@ -37,8 +38,10 @@ def login_teacher(email, password):
 
         user = response.user
 
+        admin = get_supabase_admin()
+
         result = (
-            supabase.table("profiles")
+            admin.table("profiles")
             .select("*")
             .eq("user_id", user.id)
             .execute()
@@ -70,9 +73,26 @@ def login_teacher(email, password):
 
 def login_student(student_code, password):
     try:
-        supabase = get_supabase()
+        student_code = student_code.strip()
+        email = f"{student_code.lower()}@students.example.invalid"
 
-        email = f"{student_code.strip().lower()}@students.example.invalid"
+        admin = get_supabase_admin()
+
+        # Check whether the student account exists
+        users_response = admin.auth.admin.list_users()
+
+        matched_user = None
+
+        for user in users_response:
+            if user.email == email:
+                matched_user = user
+                break
+
+        if not matched_user:
+            return False, None, "Student account not found in Supabase Auth."
+
+        # Student authentication
+        supabase = get_supabase()
 
         response = supabase.auth.sign_in_with_password({
             "email": email,
@@ -81,8 +101,9 @@ def login_student(student_code, password):
 
         user = response.user
 
+        # Find student profile
         result = (
-            supabase.table("profiles")
+            admin.table("profiles")
             .select("*")
             .eq("user_id", user.id)
             .execute()
@@ -122,6 +143,7 @@ def register_student(student_code, display_name, password):
 
         admin = get_supabase_admin()
 
+        # Check duplicate student ID
         existing = (
             admin.table("profiles")
             .select("student_code")
@@ -134,6 +156,7 @@ def register_student(student_code, display_name, password):
 
         email = f"{student_code.lower()}@students.example.invalid"
 
+        # Create student Auth account
         response = admin.auth.admin.create_user({
             "email": email,
             "password": password,
@@ -145,6 +168,7 @@ def register_student(student_code, display_name, password):
         if not user:
             return False, "Account creation failed."
 
+        # Create student profile
         admin.table("profiles").insert({
             "user_id": user.id,
             "role": "student",

@@ -11,7 +11,6 @@ def get_supabase():
     )
 
 
-# Student login
 def login_student(student_code, password):
     try:
         supabase = get_supabase()
@@ -48,8 +47,7 @@ def login_student(student_code, password):
         return False, None, str(e)
 
 
-# Student registration
-def register_student(student_code, password, display_name):
+def register_student(student_code, display_name, password):
     try:
         supabase = get_supabase()
 

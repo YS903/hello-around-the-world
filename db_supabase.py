@@ -24,6 +24,24 @@ def get_supabase_admin():
 
 
 # --------------------------------------------------
+# Connection Test
+# --------------------------------------------------
+
+def test_supabase_connection():
+    try:
+        admin = get_supabase_admin()
+
+        admin.table("profiles").select(
+            "user_id"
+        ).limit(1).execute()
+
+        return True, "Admin connection successful."
+
+    except Exception as e:
+        return False, str(e)
+
+
+# --------------------------------------------------
 # Teacher Login
 # --------------------------------------------------
 
@@ -37,7 +55,6 @@ def login_teacher(email, password):
         })
 
         user = response.user
-
         admin = get_supabase_admin()
 
         result = (
@@ -76,22 +93,6 @@ def login_student(student_code, password):
         student_code = student_code.strip()
         email = f"{student_code.lower()}@students.example.invalid"
 
-        admin = get_supabase_admin()
-
-        # Check whether the student account exists
-        users_response = admin.auth.admin.list_users()
-
-        matched_user = None
-
-        for user in users_response:
-            if user.email == email:
-                matched_user = user
-                break
-
-        if not matched_user:
-            return False, None, "Student account not found in Supabase Auth."
-
-        # Student authentication
         supabase = get_supabase()
 
         response = supabase.auth.sign_in_with_password({
@@ -100,8 +101,8 @@ def login_student(student_code, password):
         })
 
         user = response.user
+        admin = get_supabase_admin()
 
-        # Find student profile
         result = (
             admin.table("profiles")
             .select("*")
@@ -143,7 +144,6 @@ def register_student(student_code, display_name, password):
 
         admin = get_supabase_admin()
 
-        # Check duplicate student ID
         existing = (
             admin.table("profiles")
             .select("student_code")
@@ -156,7 +156,6 @@ def register_student(student_code, display_name, password):
 
         email = f"{student_code.lower()}@students.example.invalid"
 
-        # Create student Auth account
         response = admin.auth.admin.create_user({
             "email": email,
             "password": password,
@@ -168,7 +167,6 @@ def register_student(student_code, display_name, password):
         if not user:
             return False, "Account creation failed."
 
-        # Create student profile
         admin.table("profiles").insert({
             "user_id": user.id,
             "role": "student",

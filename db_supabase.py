@@ -1,52 +1,76 @@
 
 import streamlit as st
-from supabase import create_client, Client
+from supabase import create_client
 
 
-# Supabase connection
 @st.cache_resource
-def get_supabase() -> Client:
-    url = st.secrets["SUPABASE_URL"]
-    key = st.secrets["SUPABASE_KEY"]
-    return create_client(url, key)
+def get_supabase():
+    return create_client(
+        st.secrets["SUPABASE_URL"],
+        st.secrets["SUPABASE_KEY"]
+    )
 
 
 # Student login
-def login_student(student_id, password):
+def login_student(student_code, password):
     try:
         supabase = get_supabase()
 
-        response = (
-            supabase.table("students")
+        email = f"{student_code.strip().lower()}@students.example.invalid"
+
+        response = supabase.auth.sign_in_with_password({
+            "email": email,
+            "password": password
+        })
+
+        user = response.user
+
+        profile_response = (
+            supabase.table("profiles")
             .select("*")
-            .eq("student_id", str(student_id))
-            .eq("password", str(password))
+            .eq("user_id", user.id)
             .execute()
         )
 
-        if response.data:
-            return response.data[0]
+        if not profile_response.data:
+            return False, None, "Student profile not found."
 
-        return None
+        profile = profile_response.data[0]
+
+        student_info = {
+            "student_id": profile["student_code"],
+            "name": profile["display_name"]
+        }
+
+        return True, student_info, "Login successful."
 
     except Exception as e:
-        st.error(f"Login error: {e}")
-        return None
+        return False, None, str(e)
 
 
 # Student registration
-def register_student(student_id, password, name=""):
+def register_student(student_code, password, display_name):
     try:
         supabase = get_supabase()
 
-        response = supabase.table("students").insert({
-            "student_id": str(student_id),
-            "password": str(password),
-            "name": str(name)
+        email = f"{student_code.strip().lower()}@students.example.invalid"
+
+        response = supabase.auth.sign_up({
+            "email": email,
+            "password": password
+        })
+
+        if not response.user:
+            return False, "Registration failed."
+
+        supabase.table("profiles").insert({
+            "user_id": response.user.id,
+            "role": "student",
+            "student_code": student_code.strip(),
+            "display_name": display_name.strip()
         }).execute()
 
-        return response.data[0] if response.data else None
+        return True, "Registration successful."
 
     except Exception as e:
-        st.error(f"Registration error: {e}")
-        return None
+        return False, str(e)

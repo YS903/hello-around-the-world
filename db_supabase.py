@@ -1,4 +1,3 @@
-
 import streamlit as st
 from supabase import create_client
 
@@ -9,14 +8,15 @@ from supabase import create_client
 
 @st.cache_resource
 def get_supabase():
+    """일반 사용자 인증용 클라이언트"""
     return create_client(
         st.secrets["SUPABASE_URL"],
         st.secrets["SUPABASE_KEY"]
     )
 
 
-@st.cache_resource
 def get_supabase_admin():
+    """관리자 작업용 클라이언트"""
     return create_client(
         st.secrets["SUPABASE_URL"],
         st.secrets["SUPABASE_SECRET_KEY"]
@@ -55,6 +55,7 @@ def login_teacher(email, password):
         })
 
         user = response.user
+
         admin = get_supabase_admin()
 
         result = (
@@ -101,6 +102,7 @@ def login_student(student_code, password):
         })
 
         user = response.user
+
         admin = get_supabase_admin()
 
         result = (
@@ -142,8 +144,12 @@ def register_student(student_code, display_name, password):
         if not student_code or not display_name or not password:
             return False, "Please fill in all fields."
 
+        if len(password) < 6:
+            return False, "Password must be at least 6 characters."
+
         admin = get_supabase_admin()
 
+        # Check duplicate student ID
         existing = (
             admin.table("profiles")
             .select("student_code")
@@ -154,6 +160,7 @@ def register_student(student_code, display_name, password):
         if existing.data:
             return False, "This student ID is already registered."
 
+        # Create authentication account
         email = f"{student_code.lower()}@students.example.invalid"
 
         response = admin.auth.admin.create_user({
@@ -167,6 +174,7 @@ def register_student(student_code, display_name, password):
         if not user:
             return False, "Account creation failed."
 
+        # Save student profile
         admin.table("profiles").insert({
             "user_id": user.id,
             "role": "student",

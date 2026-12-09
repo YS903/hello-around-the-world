@@ -2,6 +2,10 @@ import streamlit as st
 from supabase import create_client
 
 
+# --------------------------------------------------
+# Supabase Connection
+# --------------------------------------------------
+
 @st.cache_resource
 def get_supabase():
     return create_client(
@@ -18,7 +22,52 @@ def get_supabase_admin():
     )
 
 
-# Student login
+# --------------------------------------------------
+# Teacher Login
+# --------------------------------------------------
+
+def login_teacher(email, password):
+    try:
+        supabase = get_supabase()
+
+        response = supabase.auth.sign_in_with_password({
+            "email": email.strip(),
+            "password": password
+        })
+
+        user = response.user
+
+        result = (
+            supabase.table("profiles")
+            .select("*")
+            .eq("user_id", user.id)
+            .execute()
+        )
+
+        if not result.data:
+            return False, None, "Teacher profile not found."
+
+        profile = result.data[0]
+
+        if profile.get("role") != "teacher":
+            return False, None, "This account is not a teacher account."
+
+        teacher_info = {
+            "student_id": "",
+            "name": profile["display_name"],
+            "role": "teacher"
+        }
+
+        return True, teacher_info, "Teacher login successful."
+
+    except Exception as e:
+        return False, None, str(e)
+
+
+# --------------------------------------------------
+# Student Login
+# --------------------------------------------------
+
 def login_student(student_code, password):
     try:
         supabase = get_supabase()
@@ -59,7 +108,10 @@ def login_student(student_code, password):
         return False, None, str(e)
 
 
-# Student registration
+# --------------------------------------------------
+# Student Registration
+# --------------------------------------------------
+
 def register_student(student_code, display_name, password):
     try:
         student_code = student_code.strip()
@@ -104,4 +156,3 @@ def register_student(student_code, display_name, password):
 
     except Exception as e:
         return False, str(e)
-

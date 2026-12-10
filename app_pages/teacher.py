@@ -302,9 +302,10 @@ except Exception as e:
 
     st.error(f"데이터 조회 실패: {stage}")
     st.error(f"오류 유형: {type(e).__name__}")
+    st.error(f"오류 코드: {getattr(e, 'code', 'Unknown')}")
 
     st.stop()
-    st.stop()
+   
 
 
 student_map = {

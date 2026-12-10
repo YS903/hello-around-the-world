@@ -696,6 +696,7 @@ def finish_quiz():
 # 퀴즈 결과
 # --------------------------------
 
+
 def quiz_results():
     qz = st.session_state.get("quiz")
 
@@ -703,10 +704,10 @@ def quiz_results():
         return
 
     if qz.get("save_failed"):
-    st.warning(
-        "일부 학습 기록이 서버에 저장되지 않았습니다. "
-        "교사에게 알려 주세요."
-    )
+        st.warning(
+            "일부 학습 기록이 서버에 저장되지 않았습니다. "
+            "교사에게 알려 주세요."
+        )
 
     total = len(qz["questions"])
 
@@ -714,6 +715,7 @@ def quiz_results():
         round(qz["score"] / total * 100)
         if total else 0
     )
+
 
     st.markdown("---")
 

@@ -9,7 +9,8 @@ from app_pages.common import (
     start_quiz,
     quiz_ui,
     quiz_results,
-    save_progress
+    save_progress,
+    record_activity
 )
 
 
@@ -119,6 +120,9 @@ with tab_story:
                 st.write(korean)
 
     # 학습 완료
+    
+    # 학습 완료
+
     done = idx in progress["scenes"]
 
     if st.button(
@@ -133,13 +137,38 @@ with tab_story:
             set(progress["scenes"])
         )
 
-        save_progress()
+        if save_progress():
 
-        st.success(
-            "이 장면의 학습을 완료했어요!"
-        )
+            saved = record_activity(
+                activity_name=(
+                    f'Scene {idx + 1}: {scene["title"]}'
+                ),
+                event_type="completion",
+                details={
+                    "section": "reading",
+                    "scene_index": idx,
+                    "scene_number": idx + 1,
+                    "scene_title": scene["title"],
+                    "country": scene["country"]
+                }
+            )
 
-        st.rerun()
+            if saved:
+                st.success("이 장면의 학습을 완료했어요!")
+                st.rerun()
+
+            else:
+                st.warning(
+                    "진도는 저장되었지만 활동 기록 저장에 실패했어요."
+                )
+
+        else:
+
+            progress["scenes"].remove(idx)
+
+            st.error(
+                "학습 완료 기록을 저장하지 못했어요."
+            )
 
 
 # --------------------------------

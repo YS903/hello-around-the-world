@@ -28,12 +28,69 @@ st.markdown("""
 if st.button("📖 학습 안내 보기", use_container_width=True):
     st.switch_page("app_pages/instruction.py")
 
+
 p = get_progress()
 
+progress = st.session_state.progress
+
+completed = set(
+    progress.get("completed_quizzes", [])
+)
+
+scenes = set(
+    progress.get("scenes", [])
+)
+
+completion = round(
+    (len(completed) + len(scenes)) / 11 * 100
+)
+
+scores = [
+    progress[mode]
+    for mode in [
+        "meaning",
+        "spelling",
+        "reading",
+        "third",
+        "imperative"
+    ]
+    if mode in completed
+]
+
+achievement = (
+    round(sum(scores) / len(scores))
+    if scores else None
+)
+
 st.subheader("🚀 My Learning Progress")
-st.metric("전체 학습 진도", f'{p["total"]}%')
-progress_bar(p["total"])
-st.caption("장면 학습 완료 여부와 각 퀴즈의 최고 정답률을 반영합니다.")
+
+col1, col2 = st.columns(2)
+
+with col1:
+
+    st.metric(
+        "전체 학습 완료율",
+        f"{completion}%"
+    )
+
+    st.progress(completion / 100)
+
+with col2:
+
+    st.metric(
+        "퀴즈 학습 성취도",
+        f"{achievement}%"
+        if achievement is not None
+        else "미응시"
+    )
+
+    st.progress((achievement or 0) / 100)
+
+st.caption(
+    "완료율은 퀴즈 5개와 Reading 장면 6개를 기준으로 계산합니다. "
+    "성취도는 응시한 퀴즈의 최고 정답률 평균입니다."
+)
+
 
 # 학습 영역 카드 및 페이지 이동
 cols = st.columns(3)

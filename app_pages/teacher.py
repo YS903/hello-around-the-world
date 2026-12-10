@@ -282,21 +282,28 @@ def download_csv(label, rows, filename, key):
 # --------------------------------
 # Load Data
 # --------------------------------
+import logging
 
 try:
-
+    stage = "profiles"
     students = fetch_all_students()
+
+    stage = "learning_records"
     logs = fetch_student_logs()
+
+    stage = "user_progress"
     progress_rows = fetch_all_progress()
+
+    stage = "guestbook"
     guests = fetch_guestbook()
 
-except Exception:
+except Exception as e:
+    logging.exception("Dashboard data loading failed")
 
-    st.error(
-        "Supabase 데이터를 불러오지 못했습니다. "
-        "연결 설정과 테이블 구조를 확인해 주세요."
-    )
+    st.error(f"데이터 조회 실패: {stage}")
+    st.error(f"오류 유형: {type(e).__name__}")
 
+    st.stop()
     st.stop()
 
 

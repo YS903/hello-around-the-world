@@ -1,472 +1,983 @@
-from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
+import csv
+import io
+import json
+import time
+from datetime import datetime, timezone, timedelta
 
-import pandas as pd
 import streamlit as st
 
-import db_supabase
-
-st.set_page_config(
-    page_title="교사용 관리 페이지 | Hello Around the World",
-    page_icon="👩‍🏫",
-    layout="wide",
+from db_supabase import (
+    verify_teacher_pin,
+    fetch_all_students,
+    fetch_student_logs,
+    fetch_all_progress,
+    fetch_guestbook
 )
 
-DIFFICULTY_LEVELS = ["Easy", "Normal", "Challenge"]
+
+# --------------------------------
+# Teacher Authentication
+# --------------------------------
+
+st.title("📊 Teacher Dashboard")
+st.caption("학생 학습 현황 및 성취도 관리")
+
+now = time.time()
+
+if st.session_state.get("teacher_authenticated"):
+
+    authenticated_at = st.session_state.get(
+        "teacher_authenticated_at", 0
+    )
+
+    # 인증 유효 시간: 30분
+    if now - authenticated_at > 1800:
+        st.session_state["teacher_authenticated"] = False
 
 
-def _get_supabase_client():
-    """db_supabase에 클라이언트가 있으면 재사용하고, 없으면 secrets로 생성합니다."""
-    if hasattr(db_supabase, "get_supabase") and callable(db_supabase.get_supabase):
-        return db_supabase.get_supabase()
-    if hasattr(db_supabase, "supabase") and db_supabase.supabase is not None:
-        return db_supabase.supabase
+if not st.session_state.get("teacher_authenticated"):
 
-    url = st.secrets.get("SUPABASE_URL") or st.secrets.get("supabase_url")
-    key = st.secrets.get("SUPABASE_KEY") or st.secrets.get("supabase_key")
-    if url and key:
-        try:
-            from supabase import create_client
+    locked_until = st.session_state.get(
+        "teacher_pin_locked_until", 0
+    )
 
-            return create_client(url, key)
-        except Exception:
-            return None
+    if now < locked_until:
+
+        st.error(
+            "인증 시도 횟수를 초과했습니다. "
+            "5분 후 다시 시도해 주세요."
+        )
+
+        st.stop()
+
+    if locked_until:
+
+        st.session_state["teacher_pin_failures"] = 0
+        st.session_state["teacher_pin_locked_until"] = 0
+
+    with st.form("teacher_pin_form"):
+
+        pin = st.text_input(
+            "교사용 PIN",
+            type="password"
+        )
+
+        submitted = st.form_submit_button(
+            "교사 인증",
+            type="primary"
+        )
+
+    if submitted:
+
+        if verify_teacher_pin(pin):
+
+            st.session_state["teacher_authenticated"] = True
+            st.session_state["teacher_authenticated_at"] = now
+            st.session_state["teacher_pin_failures"] = 0
+
+            st.rerun()
+
+        else:
+
+            failures = (
+                st.session_state.get(
+                    "teacher_pin_failures", 0
+                ) + 1
+            )
+
+            st.session_state["teacher_pin_failures"] = failures
+
+            if failures >= 5:
+
+                st.session_state[
+                    "teacher_pin_locked_until"
+                ] = now + 300
+
+                st.rerun()
+
+            st.error(
+                f"PIN이 일치하지 않습니다. "
+                f"남은 시도: {5 - failures}회"
+            )
+
+    st.stop()
+
+
+# --------------------------------
+# Teacher Logout
+# --------------------------------
+
+left, right = st.columns([4, 1])
+
+with left:
+    st.success("교사 인증 완료")
+
+with right:
+
+    if st.button("교사 인증 해제"):
+
+        st.session_state.pop(
+            "teacher_authenticated", None
+        )
+
+        st.session_state.pop(
+            "teacher_authenticated_at", None
+        )
+
+        st.rerun()
+
+
+# --------------------------------
+# Constants
+# --------------------------------
+
+QUIZ_NAMES = {
+    "meaning": "Meaning Test",
+    "spelling": "Spelling Test",
+    "reading": "Reading Quiz",
+    "third": "3인칭 단수 Quiz",
+    "imperative": "명령문 Quiz"
+}
+
+SCENE_NAMES = [
+    "캠프 첫날",
+    "미국: 악수",
+    "프랑스: 볼 인사",
+    "뉴질랜드: 홍이",
+    "태국: 와이",
+    "캠프파이어"
+]
+
+
+# --------------------------------
+# Helper Functions
+# --------------------------------
+
+def safe_percent(value):
+
+    try:
+        return max(0, min(100, round(float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def average(values):
+
+    if not values:
+        return None
+
+    return round(sum(values) / len(values), 1)
+
+
+def percent_text(value):
+
+    return "-" if value is None else f"{value}%"
+
+
+def format_time(value):
+
+    if not value:
+        return "-"
+
+    try:
+        dt = datetime.fromisoformat(
+            str(value).replace("Z", "+00:00")
+        )
+
+        kst = timezone(timedelta(hours=9))
+
+        return dt.astimezone(kst).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+
+    except Exception:
+        return str(value)
+
+
+def get_details(log):
+
+    details = log.get("details") or {}
+
+    if isinstance(details, dict):
+        return details
+
+    return {}
+
+
+def quiz_accuracy(log):
+
+    try:
+        score = float(log.get("score") or 0)
+        maximum = float(log.get("max_score") or 0)
+
+        if maximum > 0:
+            return safe_percent(
+                score / maximum * 100
+            )
+
+    except (TypeError, ValueError):
+        pass
+
     return None
 
 
-def load_students() -> list[dict[str, Any]]:
-    if hasattr(db_supabase, "fetch_all_students") and callable(db_supabase.fetch_all_students):
-        try:
-            data = db_supabase.fetch_all_students()
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
+def csv_safe(value):
 
-    sb = _get_supabase_client()
-    if sb is not None:
-        try:
-            res = sb.table("students").select("*").order("student_id").execute()
-            return res.data or []
-        except Exception:
-            pass
-
-    return st.session_state.get("local_students", [])
-
-
-def load_logs() -> list[dict[str, Any]]:
-    if hasattr(db_supabase, "fetch_student_logs") and callable(db_supabase.fetch_student_logs):
-        try:
-            data = db_supabase.fetch_student_logs()
-            if isinstance(data, list):
-                return data
-        except Exception:
-            pass
-
-    sb = _get_supabase_client()
-    if sb is not None:
-        try:
-            res = sb.table("student_logs").select("*").order("created_at", desc=True).execute()
-            return res.data or []
-        except Exception:
-            pass
-
-    return st.session_state.get("local_logs", [])
-
-
-def add_student_record(student_id: str, name: str, difficulty: str = "Normal", password: str = "1234") -> tuple[bool, str]:
-    student_id = student_id.strip()
-    name = name.strip()
-    if not student_id or not name:
-        return False, "학번과 이름을 모두 입력해 주세요."
-
-    if hasattr(db_supabase, "create_student") and callable(db_supabase.create_student):
-        try:
-            db_supabase.create_student(student_id=student_id, name=name, difficulty=difficulty, password=password)
-            return True, f"'{student_id} - {name}' 학생이 추가되었습니다."
-        except TypeError:
-            try:
-                db_supabase.create_student(student_id, name)
-                update_student_difficulty(student_id, difficulty)
-                return True, f"'{student_id} - {name}' 학생이 추가되었습니다."
-            except Exception as e:
-                return False, f"학생 추가 실패: {e}"
-        except Exception as e:
-            return False, f"학생 추가 실패: {e}"
-
-    sb = _get_supabase_client()
-    payload = {
-        "student_id": student_id,
-        "name": name,
-        "difficulty": difficulty,
-        "password": password,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    if sb is not None:
-        try:
-            sb.table("students").insert(payload).execute()
-            return True, f"'{student_id} - {name}' 학생이 Supabase에 추가되었습니다."
-        except Exception:
-            # difficulty 또는 password 컬럼이 없는 스키마 대비 최소 필드 재시도
-            try:
-                sb.table("students").insert({"student_id": student_id, "name": name}).execute()
-                st.session_state.setdefault("difficulty_overrides", {})[student_id] = difficulty
-                return True, f"'{student_id} - {name}' 학생이 추가되었습니다."
-            except Exception as e2:
-                return False, f"학생 추가 실패: {e2}"
-
-    local_students = st.session_state.setdefault("local_students", [])
-    if any(str(s.get("student_id")) == student_id for s in local_students):
-        return False, "이미 존재하는 학번입니다."
-    local_students.append(payload)
-    return True, f"'{student_id} - {name}' 학생이 추가되었습니다."
-
-
-def delete_student_record(student_id: str) -> tuple[bool, str]:
-    student_id = str(student_id).strip()
-    if not student_id:
-        return False, "삭제할 학생을 선택해 주세요."
-
-    if hasattr(db_supabase, "delete_student") and callable(db_supabase.delete_student):
-        try:
-            db_supabase.delete_student(student_id)
-            return True, f"학번 '{student_id}' 학생 계정이 삭제되었습니다."
-        except Exception as e:
-            return False, f"학생 삭제 실패: {e}"
-
-    sb = _get_supabase_client()
-    if sb is not None:
-        try:
-            sb.table("student_logs").delete().eq("student_id", student_id).execute()
-            sb.table("students").delete().eq("student_id", student_id).execute()
-            return True, f"학번 '{student_id}' 학생 계정이 삭제되었습니다."
-        except Exception as e:
-            return False, f"학생 삭제 실패: {e}"
-
-    st.session_state["local_students"] = [
-        s for s in st.session_state.get("local_students", []) if str(s.get("student_id")) != student_id
-    ]
-    return True, f"학번 '{student_id}' 학생 계정이 삭제되었습니다."
-
-
-def update_student_difficulty(student_id: str, difficulty: str) -> tuple[bool, str]:
-    student_id = str(student_id).strip()
-    st.session_state.setdefault("difficulty_overrides", {})[student_id] = difficulty
-
-    if hasattr(db_supabase, "update_student_difficulty") and callable(db_supabase.update_student_difficulty):
-        try:
-            db_supabase.update_student_difficulty(student_id, difficulty)
-            return True, f"'{student_id}' 학생의 난이도가 '{difficulty}'로 변경되었습니다."
-        except Exception as e:
-            return False, f"난이도 저장 중 오류: {e}"
-
-    sb = _get_supabase_client()
-    if sb is not None:
-        try:
-            sb.table("students").update({"difficulty": difficulty}).eq("student_id", student_id).execute()
-            return True, f"'{student_id}' 학생의 난이도가 '{difficulty}'로 저장되었습니다."
-        except Exception:
-            return True, f"'{student_id}' 학생 난이도가 '{difficulty}'로 적용되었습니다. (DB 컬럼 추가 시 영구 저장)"
-
-    for s in st.session_state.get("local_students", []):
-        if str(s.get("student_id")) == student_id:
-            s["difficulty"] = difficulty
-    return True, f"'{student_id}' 학생 난이도가 '{difficulty}'로 적용되었습니다."
-
-
-def compute_progress_summary(students_df: pd.DataFrame, logs_df: pd.DataFrame) -> pd.DataFrame:
-    """학생별 활동 수, 퀴즈 횟수, 최고/평균 점수 및 추정 진도율을 계산합니다."""
-    overrides = st.session_state.get("difficulty_overrides", {})
-    rows: list[dict[str, Any]] = []
-
-    if students_df.empty:
-        return pd.DataFrame(
-            columns=["student_id", "name", "difficulty", "activity_count", "quiz_count", "best_score_pct", "progress_pct"]
+    if isinstance(value, (dict, list)):
+        value = json.dumps(
+            value, ensure_ascii=False
         )
 
-    for _, s_row in students_df.iterrows():
-        sid = str(s_row.get("student_id", ""))
-        sname = str(s_row.get("name", ""))
-        diff = overrides.get(sid) or s_row.get("difficulty") or "Normal"
+    # Excel 수식 삽입 방지
+    if isinstance(value, str):
 
-        s_logs = logs_df[logs_df["student_id"].astype(str) == sid] if not logs_df.empty and "student_id" in logs_df.columns else pd.DataFrame()
-        act_cnt = int(len(s_logs))
+        if value.lstrip().startswith(
+            ("=", "+", "-", "@")
+        ) or value.startswith(("\t", "\r", "\n")):
 
-        quiz_rows = s_logs[s_logs.get("activity_type") == "quiz"] if not s_logs.empty and "activity_type" in s_logs.columns else pd.DataFrame()
-        quiz_cnt = int(len(quiz_rows))
+            return "'" + value
 
-        ratios: list[float] = []
-        if not quiz_rows.empty and "detail" in quiz_rows.columns:
-            for d in quiz_rows["detail"]:
-                if isinstance(d, dict):
-                    try:
-                        sc = float(d.get("score", 0))
-                        tot = float(d.get("total", 0))
-                        if tot > 0:
-                            ratios.append(max(0.0, min(1.0, sc / tot)))
-                    except Exception:
-                        pass
+    return value
 
-        best_pct = round(max(ratios) * 100, 1) if ratios else 0.0
 
-        # 활동 로그 수와 퀴즈 성과를 결합한 학습 진도율 계산 (최대 100%)
-        activity_score = min(act_cnt * 10, 60)
-        quiz_bonus = best_pct * 0.4
-        progress_pct = round(min(100.0, activity_score + quiz_bonus), 1) if act_cnt > 0 else 0.0
+def make_csv(rows):
 
-        rows.append(
-            {
-                "student_id": sid,
-                "name": sname,
-                "difficulty": diff,
-                "activity_count": act_cnt,
-                "quiz_count": quiz_cnt,
-                "best_score_pct": best_pct,
-                "progress_pct": progress_pct,
-            }
+    if not rows:
+        return b""
+
+    buffer = io.StringIO()
+
+    writer = csv.DictWriter(
+        buffer,
+        fieldnames=list(rows[0].keys())
+    )
+
+    writer.writeheader()
+
+    for row in rows:
+
+        writer.writerow({
+            key: csv_safe(value)
+            for key, value in row.items()
+        })
+
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def download_csv(label, rows, filename, key):
+
+    if rows:
+
+        st.download_button(
+            label=label,
+            data=make_csv(rows),
+            file_name=filename,
+            mime="text/csv",
+            key=key,
+            use_container_width=True
         )
 
-    return pd.DataFrame(rows)
 
+# --------------------------------
+# Load Data
+# --------------------------------
 
-def render_teacher_login() -> None:
-    st.title("🔐 교사용 전용 로그인")
-    st.caption("교사용 비밀번호를 입력하면 학생 화면이 아닌 **교사용 관리 페이지**로 접속합니다.")
+try:
 
-    configured_pw = st.secrets.get("teacher_password", "")
-    if not configured_pw:
-        st.warning("`.streamlit/secrets.toml`에 `teacher_password`가 설정되어 있지 않습니다.")
+    students = fetch_all_students()
+    logs = fetch_student_logs()
+    progress_rows = fetch_all_progress()
+    guests = fetch_guestbook()
 
-    with st.form("teacher_login_form"):
-        entered_pw = st.text_input("교사용 비밀번호", type="password")
-        submitted = st.form_submit_button("교사용 페이지 접속", type="primary")
+except Exception:
 
-    if submitted:
-        if configured_pw and entered_pw == configured_pw:
-            st.session_state["teacher_authenticated"] = True
-            st.session_state["user_role"] = "teacher"
-            st.rerun()
-        else:
-            st.error("비밀번호가 올바르지 않습니다.")
+    st.error(
+        "Supabase 데이터를 불러오지 못했습니다. "
+        "연결 설정과 테이블 구조를 확인해 주세요."
+    )
 
-
-# 1. 교사 인증 게이트 (학생 화면과 완전 분리)
-if not st.session_state.get("teacher_authenticated"):
-    render_teacher_login()
     st.stop()
 
-# 2. 교사용 사이드바
-with st.sidebar:
-    st.markdown("### 👩‍🏫 교사용 관리 모드")
-    st.caption("학생 학습 화면과 분리된 교사 전용 화면입니다.")
-    if st.button("🔄 데이터 새로고침", use_container_width=True):
-        st.rerun()
-    if st.button("🚪 교사용 로그아웃", use_container_width=True):
-        st.session_state["teacher_authenticated"] = False
-        st.session_state.pop("user_role", None)
-        st.rerun()
 
-st.title("👩‍🏫 교사용 학생 관리 및 학습 진도 대시보드")
-st.caption("학생 계정 추가·삭제, 학생별 개별 난이도 조절, 학습 진도 및 퀴즈 기록을 한곳에서 관리합니다.")
+student_map = {
+    str(s["user_id"]): s
+    for s in students
+}
 
-students_df = pd.DataFrame(load_students())
-logs_df = pd.DataFrame(load_logs())
+progress_map = {
+    str(row["user_id"]): row.get("progress") or {}
+    for row in progress_rows
+}
 
-if not students_df.empty and "student_id" in students_df.columns:
-    students_df["student_id"] = students_df["student_id"].astype(str)
-if not logs_df.empty and "student_id" in logs_df.columns:
-    logs_df["student_id"] = logs_df["student_id"].astype(str)
+logs = [
+    log for log in logs
+    if str(log.get("user_id")) in student_map
+]
 
-summary_df = compute_progress_summary(students_df, logs_df)
+guests = [
+    guest for guest in guests
+    if str(guest.get("user_id")) in student_map
+]
 
-# 3. 상단 핵심 요약 지표
-avg_progress = round(float(summary_df["progress_pct"].mean()), 1) if not summary_df.empty else 0.0
-quiz_total = int((logs_df["activity_type"] == "quiz").sum()) if not logs_df.empty and "activity_type" in logs_df.columns else 0
+quiz_logs = [
+    log for log in logs
+    if log.get("event_type") == "quiz"
+]
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("등록 학생 수", f"{len(students_df)}명")
-m2.metric("평균 학습 진도", f"{avg_progress}%")
-m3.metric("전체 활동 로그", f"{len(logs_df)}건")
-m4.metric("퀴즈 제출 수", f"{quiz_total}건")
+
+# --------------------------------
+# Student Report
+# --------------------------------
+
+def build_report(student):
+
+    uid = str(student["user_id"])
+
+    progress = progress_map.get(uid, {})
+
+    student_logs = [
+        log for log in logs
+        if str(log.get("user_id")) == uid
+    ]
+
+    regular_quizzes = [
+        log for log in student_logs
+        if log.get("event_type") == "quiz"
+        and not get_details(log).get("review", False)
+    ]
+
+    completed = set(
+        progress.get("completed_quizzes", []) or []
+    )
+
+    scenes = {
+        index
+        for index in progress.get("scenes", [])
+        if isinstance(index, int)
+        and 0 <= index < 6
+    }
+
+    # 기존 데이터 호환
+    for mode in QUIZ_NAMES:
+
+        if safe_percent(progress.get(mode, 0)) > 0:
+            completed.add(mode)
+
+    # 학습 기록을 통해 완료 여부 보완
+    for log in student_logs:
+
+        details = get_details(log)
+
+        if (
+            log.get("event_type") == "quiz"
+            and not details.get("review", False)
+        ):
+
+            mode = details.get("mode")
+
+            if mode in QUIZ_NAMES:
+                completed.add(mode)
+
+        if log.get("event_type") == "completion":
+
+            index = details.get("scene_index")
+
+            if isinstance(index, int) and 0 <= index < 6:
+                scenes.add(index)
+
+    completed = completed.intersection(QUIZ_NAMES)
+
+    # 퀴즈별 최고 정답률
+    scores = {}
+
+    for mode in QUIZ_NAMES:
+
+        mode_logs = [
+            log for log in regular_quizzes
+            if get_details(log).get("mode") == mode
+        ]
+
+        values = [
+            quiz_accuracy(log)
+            for log in mode_logs
+            if quiz_accuracy(log) is not None
+        ]
+
+        if mode in completed:
+
+            values.append(
+                safe_percent(progress.get(mode, 0))
+            )
+
+        scores[mode] = max(values) if values else None
+
+    # 5개 퀴즈 + 6개 Reading 장면
+    completion_rate = round(
+        (len(completed) + len(scenes)) / 11 * 100
+    )
+
+    achievement = average([
+        value for value in scores.values()
+        if value is not None
+    ])
+
+    first_accuracies = [
+        safe_percent(
+            get_details(log)["first_accuracy"]
+        )
+        for log in regular_quizzes
+        if get_details(log).get("first_accuracy") is not None
+    ]
+
+    timestamps = [
+        log["created_at"]
+        for log in student_logs
+        if log.get("created_at")
+    ]
+
+    latest = max(timestamps) if timestamps else None
+
+    guest_count = sum(
+        str(guest.get("user_id")) == uid
+        for guest in guests
+    )
+
+    return {
+        "user_id": uid,
+        "student_code": student.get("student_code", ""),
+        "name": student.get("display_name", ""),
+        "completion": completion_rate,
+        "achievement": achievement,
+        "first_accuracy": average(first_accuracies),
+        "completed": completed,
+        "scenes": scenes,
+        "scores": scores,
+        "quiz_count": len(regular_quizzes),
+        "latest": latest,
+        "guest_count": guest_count
+    }
+
+
+reports = [
+    build_report(student)
+    for student in students
+]
+
+
+def report_row(report):
+
+    row = {
+        "학번": report["student_code"],
+        "이름": report["name"],
+        "학습 완료율(%)": report["completion"],
+        "성취도(%)": report["achievement"],
+        "첫 시도 평균 정답률(%)": report["first_accuracy"]
+    }
+
+    for mode, name in QUIZ_NAMES.items():
+
+        row[name + " 최고 정답률(%)"] = (
+            report["scores"][mode]
+        )
+
+        row[name + " 완료 여부"] = (
+            "완료"
+            if mode in report["completed"]
+            else "미완료"
+        )
+
+    for index, name in enumerate(SCENE_NAMES):
+
+        row[f"Scene {index + 1} {name}"] = (
+            "완료"
+            if index in report["scenes"]
+            else "미완료"
+        )
+
+    row["Reading 완료 장면"] = (
+        f'{len(report["scenes"])}/6'
+    )
+
+    row["퀴즈 응시 횟수"] = report["quiz_count"]
+    row["방명록 작성 수"] = report["guest_count"]
+    row["최근 학습 시간"] = format_time(report["latest"])
+
+    return row
+
+
+def log_row(log):
+
+    student = student_map.get(
+        str(log.get("user_id")), {}
+    )
+
+    details = get_details(log)
+
+    return {
+        "학번": student.get("student_code", ""),
+        "이름": student.get("display_name", ""),
+        "활동명": log.get("activity_name", ""),
+        "활동 유형": log.get("event_type", ""),
+        "점수": log.get("score"),
+        "만점": log.get("max_score"),
+        "정답률(%)": quiz_accuracy(log),
+        "첫 시도 정답률(%)": details.get("first_accuracy"),
+        "오답 수": details.get("wrong_count"),
+        "복습 여부": (
+            "복습" if details.get("review") else "일반"
+        ),
+        "기록 시간": format_time(log.get("created_at")),
+        "세부 내용": json.dumps(
+            details, ensure_ascii=False
+        )
+    }
+
+
+# --------------------------------
+# Dashboard Summary
+# --------------------------------
+
+mean_completion = average([
+    r["completion"] for r in reports
+])
+
+mean_achievement = average([
+    r["achievement"] for r in reports
+    if r["achievement"] is not None
+])
+
+cols = st.columns(4)
+
+cols[0].metric(
+    "등록 학생 수",
+    f"{len(students)}명"
+)
+
+cols[1].metric(
+    "평균 학습 완료율",
+    percent_text(mean_completion)
+)
+
+cols[2].metric(
+    "평균 학습 성취도",
+    percent_text(mean_achievement)
+)
+
+cols[3].metric(
+    "전체 퀴즈 기록",
+    f"{len(quiz_logs)}건"
+)
+
+st.caption(
+    "완료율: 5개 퀴즈와 6개 Reading 장면의 완료 비율 / "
+    "성취도: 응시한 정규 퀴즈의 영역별 최고 정답률 평균"
+)
 
 st.divider()
 
-# 4. 교사용 메인 탭 구성
-tab_progress, tab_difficulty, tab_roster, tab_logs = st.tabs(
-    [
-        "📈 학생 학습 진도",
-        "🎚️ 개별 난이도 설정",
-        "👥 학생 추가·삭제 관리",
-        "📋 활동·퀴즈 기록",
-    ]
-)
 
-# [탭 1] 학생 학습 진도
-with tab_progress:
-    st.subheader("학생별 학습 진도 현황")
-    if summary_df.empty:
-        st.info("등록된 학생이 없습니다. '학생 추가·삭제 관리' 탭에서 학생을 먼저 추가해 주세요.")
-    else:
-        search_q = st.text_input("학번 또는 이름 검색", placeholder="예: 10101 또는 하준").strip()
-        view_df = summary_df.copy()
-        if search_q:
-            view_df = view_df[
-                view_df["student_id"].str.contains(search_q, case=False, na=False)
-                | view_df["name"].str.contains(search_q, case=False, na=False)
-            ]
+# --------------------------------
+# Dashboard Tabs
+# --------------------------------
+
+overview, individual, activities, quizzes, guest_tab = st.tabs([
+    "📈 전체 학습 현황",
+    "👤 학생별 리포트",
+    "📚 활동 기록",
+    "📝 퀴즈 결과",
+    "💌 방명록"
+])
+
+
+# --------------------------------
+# 1. Overview
+# --------------------------------
+
+with overview:
+
+    st.subheader("전체 학생 학습 현황")
+
+    search = st.text_input(
+        "학생 검색",
+        placeholder="학번 또는 이름 입력"
+    ).strip().lower()
+
+    filtered_reports = [
+        r for r in reports
+        if search in str(r["student_code"]).lower()
+        or search in str(r["name"]).lower()
+    ]
+
+    rows = [
+        report_row(r)
+        for r in filtered_reports
+    ]
+
+    if rows:
 
         st.dataframe(
-            view_df,
-            use_container_width=True,
+            rows,
             hide_index=True,
+            use_container_width=True,
             column_config={
-                "student_id": "학번",
-                "name": "이름",
-                "difficulty": "현재 난이도",
-                "activity_count": "활동 수",
-                "quiz_count": "퀴즈 응시 수",
-                "best_score_pct": st.column_config.NumberColumn("최고 정답률(%)", format="%.1f%%"),
-                "progress_pct": st.column_config.ProgressColumn(
-                    "학습 진도율",
+                "학습 완료율(%)": st.column_config.ProgressColumn(
                     min_value=0,
                     max_value=100,
-                    format="%.1f%%",
+                    format="%d%%"
                 ),
-            },
+                "성취도(%)": st.column_config.ProgressColumn(
+                    min_value=0,
+                    max_value=100,
+                    format="%.1f%%"
+                )
+            }
         )
 
-# [탭 2] 학생별 개별 난이도 조절
-with tab_difficulty:
-    st.subheader("학생별 개별 난이도 조절")
-    st.caption("학생 수준에 맞춰 난이도를 지정하면 해당 학생의 학습 난이도 설정으로 반영됩니다.")
+        download_csv(
+            "📥 학생 학습 리포트 CSV 다운로드",
+            rows,
+            "student_learning_report.csv",
+            "download_overview"
+        )
 
-    if students_df.empty:
-        st.info("난이도를 조절할 학생이 없습니다.")
     else:
-        col_left, col_right = st.columns([1.2, 1.8])
-        overrides = st.session_state.setdefault("difficulty_overrides", {})
+        st.info("조회할 학생이 없습니다.")
 
-        with col_left:
-            student_labels = [
-                f"{row['student_id']} - {row['name']}" for _, row in students_df.iterrows()
-            ]
-            chosen_label = st.selectbox("대상 학생 선택", student_labels)
-            target_sid = chosen_label.split(" - ", 1)[0].strip()
+    st.subheader("퀴즈별 평균 성취도")
 
-            current_row = students_df[students_df["student_id"] == target_sid].iloc[0]
-            current_diff = overrides.get(target_sid) or current_row.get("difficulty") or "Normal"
-            default_idx = DIFFICULTY_LEVELS.index(current_diff) if current_diff in DIFFICULTY_LEVELS else 1
+    for mode, name in QUIZ_NAMES.items():
 
-            selected_diff = st.radio(
-                "적용할 난이도 선택",
-                DIFFICULTY_LEVELS,
-                index=default_idx,
-                horizontal=True,
-                help="Easy: 기초 문항·힌트 강화 / Normal: 기본 교과 수준 / Challenge: 심화·응용 중심",
+        values = [
+            r["scores"][mode]
+            for r in reports
+            if r["scores"][mode] is not None
+        ]
+
+        value = average(values)
+
+        st.write(
+            f"**{name}** · {percent_text(value)} "
+            f"({len(values)}명 응시)"
+        )
+
+        st.progress((value or 0) / 100)
+
+
+# --------------------------------
+# 2. Individual Student Report
+# --------------------------------
+
+with individual:
+
+    st.subheader("학생별 상세 리포트")
+
+    if not reports:
+
+        st.info("등록된 학생이 없습니다.")
+
+    else:
+
+        options = {
+            r["user_id"]: r
+            for r in reports
+        }
+
+        selected_id = st.selectbox(
+            "학생 선택",
+            options=list(options),
+            format_func=lambda uid: (
+                f'{options[uid]["name"]} '
+                f'({options[uid]["student_code"]})'
+            )
+        )
+
+        report = options[selected_id]
+
+        st.write(f'**학생 이름:** {report["name"]}')
+        st.write(f'**학번:** {report["student_code"]}')
+
+        cols = st.columns(3)
+
+        cols[0].metric(
+            "학습 완료율",
+            percent_text(report["completion"])
+        )
+
+        cols[1].metric(
+            "학습 성취도",
+            percent_text(report["achievement"])
+        )
+
+        cols[2].metric(
+            "퀴즈 응시 횟수",
+            report["quiz_count"]
+        )
+
+        st.caption(
+            "최근 학습: " +
+            format_time(report["latest"])
+        )
+
+        st.subheader("🗂️ Vocabulary")
+
+        for mode in ["meaning", "spelling"]:
+
+            score = report["scores"][mode]
+
+            status = (
+                "완료" if mode in report["completed"]
+                else "미응시"
             )
 
-            if st.button("난이도 저장", type="primary", use_container_width=True):
-                ok, msg = update_student_difficulty(target_sid, selected_diff)
-                if ok:
-                    st.success(msg)
-                    st.rerun()
-                else:
-                    st.error(msg)
+            st.write(
+                f"**{QUIZ_NAMES[mode]}** · "
+                f"{status} · {percent_text(score)}"
+            )
 
-        with col_right:
-            st.markdown("**학생별 난이도 지정 현황**")
-            diff_table = summary_df[["student_id", "name", "difficulty", "progress_pct"]].copy()
-            st.dataframe(diff_table, use_container_width=True, hide_index=True)
+            st.progress((score or 0) / 100)
 
-# [탭 3] 학생 추가 및 삭제 관리
-with tab_roster:
-    st.subheader("학생 계정 추가 및 삭제")
-    c_add, c_del = st.columns(2)
+        st.subheader("🌍 Reading")
 
-    with c_add:
-        st.markdown("#### ➕ 새 학생 추가")
-        with st.form("add_student_form", clear_on_submit=True):
-            new_sid = st.text_input("학번", placeholder="예: 10105")
-            new_name = st.text_input("학생 이름", placeholder="예: 김민지")
-            new_diff = st.selectbox("초기 난이도", DIFFICULTY_LEVELS, index=1)
-            new_pw = st.text_input("초기 비밀번호", value="1234", type="password")
-            add_submitted = st.form_submit_button("학생 추가", type="primary")
+        for index, name in enumerate(SCENE_NAMES):
 
-        if add_submitted:
-            ok, msg = add_student_record(new_sid, new_name, new_diff, new_pw)
-            if ok:
-                st.success(msg)
-                st.rerun()
-            else:
-                st.error(msg)
+            completed = index in report["scenes"]
 
-    with c_del:
-        st.markdown("#### 🗑️ 기존 학생 삭제")
-        if students_df.empty:
-            st.info("삭제할 학생이 없습니다.")
-        else:
-            del_labels = [
-                f"{row['student_id']} - {row['name']}" for _, row in students_df.iterrows()
-            ]
-            del_target = st.selectbox("삭제할 학생 선택", del_labels, key="delete_student_select")
-            del_sid = del_target.split(" - ", 1)[0].strip()
-            confirm_del = st.checkbox("해당 학생 계정 및 관련 기록 삭제에 동의합니다.", key="confirm_delete_cb")
+            st.write(
+                f'{"✅" if completed else "⬜"} '
+                f'Scene {index + 1} · {name}'
+            )
 
-            if st.button("선택한 학생 삭제", type="secondary", disabled=not confirm_del):
-                ok, msg = delete_student_record(del_sid)
-                if ok:
-                    st.success(msg)
-                    st.rerun()
-                else:
-                    st.error(msg)
-
-    st.markdown("#### 등록 학생 명단")
-    if students_df.empty:
-        st.info("등록된 학생이 없습니다.")
-    else:
-        st.dataframe(students_df, use_container_width=True, hide_index=True)
-
-# [탭 4] 활동 및 퀴즈 기록 조회
-with tab_logs:
-    st.subheader("학생 활동 로그 및 퀴즈 기록")
-    if logs_df.empty:
-        st.info("아직 저장된 활동 기록이 없습니다.")
-    else:
-        enriched_logs = logs_df.copy()
-        if not students_df.empty and "name" in students_df.columns:
-            name_map = dict(zip(students_df["student_id"], students_df["name"]))
-            enriched_logs["student_name"] = enriched_logs["student_id"].map(name_map).fillna("(미등록 학번)")
-        else:
-            enriched_logs["student_name"] = "(미등록 학번)"
-
-        f1, f2 = st.columns(2)
-        filter_students = ["전체"] + [f"{r['student_id']} - {r['name']}" for _, r in students_df.iterrows()]
-        filter_types = ["전체"] + (
-            sorted(enriched_logs["activity_type"].dropna().astype(str).unique().tolist())
-            if "activity_type" in enriched_logs.columns
-            else []
+        st.caption(
+            f'{len(report["scenes"])}/6 장면 완료'
         )
 
-        with f1:
-            sel_stu = st.selectbox("학생 필터", filter_students, key="log_stu_filter")
-        with f2:
-            sel_act = st.selectbox("활동 유형 필터", filter_types, key="log_act_filter")
-
-        if sel_stu != "전체":
-            target_id = sel_stu.split(" - ", 1)[0].strip()
-            enriched_logs = enriched_logs[enriched_logs["student_id"] == target_id]
-        if sel_act != "전체" and "activity_type" in enriched_logs.columns:
-            enriched_logs = enriched_logs[enriched_logs["activity_type"].astype(str) == sel_act]
-
-        cols = [c for c in ["created_at", "student_id", "student_name", "activity_type", "detail"] if c in enriched_logs.columns]
-        st.dataframe(enriched_logs[cols], use_container_width=True, hide_index=True)
-
-        csv_data = enriched_logs[cols].to_csv(index=False).encode("utf-8-sig")
-        st.download_button(
-            label="📥 필터링된 기록 CSV 다운로드",
-            data=csv_data,
-            file_name="teacher_student_logs.csv",
-            mime="text/csv",
+        st.progress(
+            len(report["scenes"]) / 6
         )
+
+        st.write(
+            "**Reading Quiz** · " +
+            percent_text(report["scores"]["reading"])
+        )
+
+        st.progress(
+            (report["scores"]["reading"] or 0) / 100
+        )
+
+        st.subheader("✏️ Grammar")
+
+        for mode in ["third", "imperative"]:
+
+            score = report["scores"][mode]
+
+            st.write(
+                f"**{QUIZ_NAMES[mode]}** · "
+                f"{percent_text(score)}"
+            )
+
+            st.progress((score or 0) / 100)
+
+        st.subheader("📝 학생 퀴즈 응시 기록")
+
+        selected_logs = [
+            log for log in logs
+            if str(log.get("user_id")) == selected_id
+        ]
+
+        selected_quizzes = [
+            log_row(log)
+            for log in selected_logs
+            if log.get("event_type") == "quiz"
+        ]
+
+        if selected_quizzes:
+
+            st.dataframe(
+                selected_quizzes,
+                hide_index=True,
+                use_container_width=True
+            )
+
+        else:
+            st.info("퀴즈 기록이 없습니다.")
+
+        st.subheader("💌 학습 소감")
+
+        selected_guests = [
+            guest for guest in guests
+            if str(guest.get("user_id")) == selected_id
+        ]
+
+        if selected_guests:
+
+            for guest in selected_guests:
+
+                with st.container(border=True):
+
+                    st.write(guest.get("country", ""))
+                    st.write(guest.get("message", ""))
+                    st.caption(
+                        format_time(guest.get("created_at"))
+                    )
+
+        else:
+            st.info("작성한 방명록이 없습니다.")
+
+        st.divider()
+
+        download_csv(
+            "📥 이 학생의 성취도 리포트 다운로드",
+            [report_row(report)],
+            f'{report["student_code"]}_report.csv',
+            "download_individual"
+        )
+
+        download_csv(
+            "📥 이 학생의 전체 활동 기록 다운로드",
+            [log_row(log) for log in selected_logs],
+            f'{report["student_code"]}_activities.csv',
+            "download_individual_logs"
+        )
+
+
+# --------------------------------
+# 3. Activity Records
+# --------------------------------
+
+with activities:
+
+    st.subheader("전체 학습 활동 기록")
+
+    activity_filter = st.selectbox(
+        "활동 유형",
+        ["전체", "quiz", "completion", "activity"]
+    )
+
+    selected_logs = [
+        log for log in logs
+        if activity_filter == "전체"
+        or log.get("event_type") == activity_filter
+    ]
+
+    rows = [
+        log_row(log)
+        for log in selected_logs
+    ]
+
+    if rows:
+
+        st.dataframe(
+            rows,
+            hide_index=True,
+            use_container_width=True
+        )
+
+        download_csv(
+            "📥 전체 학습 활동 CSV 다운로드",
+            rows,
+            "student_activity_records.csv",
+            "download_activities"
+        )
+
+    else:
+        st.info("학습 활동 기록이 없습니다.")
+
+
+# --------------------------------
+# 4. Quiz Records
+# --------------------------------
+
+with quizzes:
+
+    st.subheader("퀴즈 응시 결과")
+
+    include_review = st.checkbox(
+        "오답 복습 기록 포함",
+        value=True
+    )
+
+    selected_quizzes = [
+        log for log in quiz_logs
+        if include_review
+        or not get_details(log).get("review", False)
+    ]
+
+    rows = [
+        log_row(log)
+        for log in selected_quizzes
+    ]
+
+    if rows:
+
+        st.dataframe(
+            rows,
+            hide_index=True,
+            use_container_width=True
+        )
+
+        download_csv(
+            "📥 퀴즈 결과 CSV 다운로드",
+            rows,
+            "student_quiz_results.csv",
+            "download_quizzes"
+        )
+
+    else:
+        st.info("퀴즈 응시 기록이 없습니다.")
+
+
+# --------------------------------
+# 5. Guestbook Records
+# --------------------------------
+
+with guest_tab:
+
+    st.subheader("학생 방명록")
+
+    rows = []
+
+    for guest in guests:
+
+        student = student_map.get(
+            str(guest.get("user_id")), {}
+        )
+
+        rows.append({
+            "학번": student.get("student_code", ""),
+            "학생 이름": student.get("display_name", ""),
+            "별명": guest.get("name", ""),
+            "인사 문화": guest.get("country", ""),
+            "학습 소감": guest.get("message", ""),
+            "작성 시간": format_time(
+                guest.get("created_at")
+            )
+        })
+
+    if rows:
+
+        st.dataframe(
+            rows,
+            hide_index=True,
+            use_container_width=True
+        )
+
+        download_csv(
+            "📥 방명록 CSV 다운로드",
+            rows,
+            "student_guestbook.csv",
+            "download_guestbook"
+        )
+
+    else:
+        st.info("작성된 방명록이 없습니다.")
+
+
+# --------------------------------
+# Refresh
+# --------------------------------
+
+st.divider()
+
+if st.button("🔄 대시보드 새로고침"):
+    st.rerun()

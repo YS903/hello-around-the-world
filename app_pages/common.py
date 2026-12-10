@@ -4,7 +4,13 @@ import hashlib
 from pathlib import Path
 
 import streamlit as st
+from copy import deepcopy
 
+from db_supabase import (
+    save_student_progress,
+    load_student_progress,
+    save_learning_record
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,7 +31,8 @@ DEFAULT_PROGRESS = {
     "reading": 0,
     "third": 0,
     "imperative": 0,
-    "scenes": []
+    "scenes": [],
+    "completed_quizzes": []
 }
 
 
@@ -39,8 +46,11 @@ def inject_css():
 
 
 def init_state():
+
     if "progress" not in st.session_state:
-        st.session_state.progress = DEFAULT_PROGRESS.copy()
+        st.session_state.progress = deepcopy(
+            DEFAULT_PROGRESS
+        )
 
     if "guests" not in st.session_state:
         st.session_state.guests = []
@@ -50,7 +60,6 @@ def init_state():
 
     if "speed" not in st.session_state:
         st.session_state.speed = 0.9
-
 
 # --------------------------------
 # 학습 진도
@@ -121,42 +130,79 @@ def audio(text, label="🔊 듣기"):
 # Supabase 진도 저장
 # --------------------------------
 
+
 def save_progress():
-    client = st.session_state.get("supabase")
-    user = st.session_state.get("user")
 
-    if client and user:
-        try:
-            client.table("user_progress").upsert({
-                "user_id": user.id,
-                "progress": st.session_state.progress
-            }).execute()
+    try:
+        save_student_progress(
+            st.session_state.progress
+        )
+        return True
 
-        except Exception as exc:
-            st.warning(f"진도 저장에 실패했어요: {exc}")
+    except Exception:
+        st.warning("학습 진도를 저장하지 못했습니다.")
+        return False
 
 
 def load_cloud_data():
-    client = st.session_state.get("supabase")
-    user = st.session_state.get("user")
 
-    if not (client and user):
-        return
+    st.session_state.progress = deepcopy(
+        DEFAULT_PROGRESS
+    )
 
     try:
-        result = (
-            client.table("user_progress")
-            .select("progress")
-            .eq("user_id", user.id)
-            .maybe_single()
-            .execute()
-        )
+        saved = load_student_progress()
 
-        if result.data and result.data.get("progress"):
-            st.session_state.progress = result.data["progress"]
+        if isinstance(saved, dict):
+            st.session_state.progress.update(saved)
+
+        # 이전에 저장된 진도와 호환
+        progress = st.session_state.progress
+
+        for mode in [
+            "meaning",
+            "spelling",
+            "reading",
+            "third",
+            "imperative"
+        ]:
+
+            if progress.get(mode, 0) > 0:
+
+                if mode not in progress["completed_quizzes"]:
+                    progress["completed_quizzes"].append(mode)
 
     except Exception:
-        pass
+        st.error("기존 학습 진도를 불러오지 못했습니다.")
+        st.session_state.pop("student", None)
+        st.session_state.pop("user", None)
+        st.session_state.pop("supabase", None)
+        st.stop()
+
+
+def record_activity(
+    activity_name,
+    event_type="activity",
+    score=None,
+    max_score=None,
+    details=None
+):
+
+    try:
+        save_learning_record(
+            activity_name=activity_name,
+            event_type=event_type,
+            score=score,
+            max_score=max_score,
+            details=details
+        )
+
+        return True
+
+    except Exception:
+        st.warning("학습 활동 기록을 저장하지 못했습니다.")
+        return False
+
 
 
 # --------------------------------
@@ -563,8 +609,13 @@ def quiz_ui():
 # 퀴즈 종료
 # --------------------------------
 
+
 def finish_quiz():
+
     qz = st.session_state.quiz
+
+    if qz.get("finished"):
+        return
 
     total = len(qz["questions"])
 
@@ -573,15 +624,70 @@ def finish_quiz():
         if total else 0
     )
 
-    if not qz["review"]:
-        key = qz["mode"]
+    first_accuracy = (
+        round(qz["first_correct"] / total * 100)
+        if total else 0
+    )
 
-        st.session_state.progress[key] = max(
-            st.session_state.progress.get(key, 0),
+    quiz_names = {
+        "meaning": "Meaning Test",
+        "spelling": "Spelling Test",
+        "reading": "Reading Quiz",
+        "third": "Third-Person Singular Quiz",
+        "imperative": "Imperatives & Let's Quiz"
+    }
+
+    mode = qz["mode"]
+
+    # 정규 퀴즈 완료 여부와 최고 점수 저장
+    if not qz["review"]:
+
+        progress = st.session_state.progress
+
+        progress[mode] = max(
+            progress.get(mode, 0),
             accuracy
         )
 
-        save_progress()
+        completed = progress.setdefault(
+            "completed_quizzes", []
+        )
+
+        if mode not in completed:
+            completed.append(mode)
+
+        progress_saved = save_progress()
+
+    else:
+        progress_saved = True
+
+    # 퀴즈 기록 저장
+    record_saved = record_activity(
+        activity_name=quiz_names.get(mode, mode),
+        event_type="quiz",
+        score=qz["score"],
+        max_score=total,
+        details={
+            "mode": mode,
+            "accuracy": accuracy,
+            "first_correct": qz["first_correct"],
+            "first_accuracy": first_accuracy,
+            "wrong_count": len(qz["wrong"]),
+            "review": qz["review"],
+            "wrong_questions": [
+                {
+                    "question": item.get("question", ""),
+                    "answer": item.get("answer", ""),
+                    "audio": item.get("audio", "")
+                }
+                for item in qz["wrong"]
+            ]
+        }
+    )
+
+    qz["save_failed"] = not (
+        progress_saved and record_saved
+    )
 
     qz["finished"] = True
 
@@ -595,6 +701,12 @@ def quiz_results():
 
     if not qz or not qz.get("finished"):
         return
+
+    if qz.get("save_failed"):
+    st.warning(
+        "일부 학습 기록이 서버에 저장되지 않았습니다. "
+        "교사에게 알려 주세요."
+    )
 
     total = len(qz["questions"])
 

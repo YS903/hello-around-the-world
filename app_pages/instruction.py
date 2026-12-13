@@ -1,8 +1,14 @@
-
 import streamlit as st
 from app_pages.common import set_page_title
 
 set_page_title("📖 How to Use This App")
+
+VIDEO_TOUR_URL = "https://youtu.be/tzvBotaZuik?si=A-lV07du45hqapxc"
+
+with st.container(border=True):
+    st.subheader("🎬 Video Tour")
+    st.write("앱의 주요 학습 메뉴와 기능을 먼저 영상으로 가볍게 살펴보세요.")
+    st.video(VIDEO_TOUR_URL)
 
 steps = [
     (
